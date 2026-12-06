@@ -1,5 +1,13 @@
 import os, time, json, hashlib, zipfile, math
+import numpy
 import cbmpy
+
+# Workaround for CBMPy <= 0.8.8 with NumPy >= 2.0: CBMPy uses numpy.NaN/Inf/NINF (removed in
+# NumPy 2.0), e.g. in CBCPLEX/CBGLPK when a problem is infeasible, so every infeasible solve
+# raised AttributeError. Remove once fixed in CBMPy.
+for _alias, _value in (('NaN', numpy.nan), ('Inf', numpy.inf), ('NINF', -numpy.inf)):
+    if not hasattr(numpy, _alias):
+        setattr(numpy, _alias, _value)
 
 __VERSION__ = 6.0
 
