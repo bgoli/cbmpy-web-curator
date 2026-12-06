@@ -111,17 +111,22 @@ def testObjective(m, result_path, tool_id, sigfig=6, metadata=None):
     if not os.path.exists(result_path):
         os.makedirs(result_path)
 
-    cbmpy.doFBA(m)
+    # FROG spec "Objective value report file": one entry for each objective in the model
+    active_objective = m.getActiveObjective().getId()
+    for objective_id in [o.getId() for o in m.objectives]:
+        m.setActiveObjective(objective_id)
+        cbmpy.doFBA(m)
 
-    if m.SOLUTION_STATUS_INT == 1:
-        solution_status = 'optimal'
-        value = round(m.getOptimalValue(), sigfig)
-    else:
-        solution_status = 'infeasible'
-        value = ''
+        if m.SOLUTION_STATUS_INT == 1:
+            solution_status = 'optimal'
+            value = round(m.getOptimalValue(), sigfig)
+        else:
+            solution_status = 'infeasible'
+            value = ''
 
-    #output.append([mdata['software.name'], mod_name, m.getActiveObjective().getId(), solution_status, value])
-    output.append([mod_name, m.getActiveObjective().getId(), solution_status, value])
+        #output.append([mdata['software.name'], mod_name, m.getActiveObjective().getId(), solution_status, value])
+        output.append([mod_name, m.getActiveObjective().getId(), solution_status, value])
+    m.setActiveObjective(active_objective)
 
     with open(os.path.join(result_path, report_name), 'w') as F:
         writeTSV(F, output)
@@ -145,69 +150,75 @@ def testFVA(m, result_path, tool_id, sigfig=6, metadata=None, override_bin=cbmpy
     if not os.path.exists(result_path):
         os.makedirs(result_path)
 
-    # get the current obj value for output
-    cbmpy.doFBA(m)
+    # FROG spec "Flux variability report file": entries for each objective in the model
+    active_objective = m.getActiveObjective().getId()
+    for objective_id in [o.getId() for o in m.objectives]:
+        m.setActiveObjective(objective_id)
 
-    #obj_func_value = ''
-    #if m.SOLUTION_STATUS_INT == 1:
-        #solution_status = 'optimal'
-        #obj_func_value = round(m.getOptimalValue(), sigfig)
-    #else:
-        #solution_status = 'infeasible'
+        # get the current obj value for output
+        cbmpy.doFBA(m)
+
         #obj_func_value = ''
+        #if m.SOLUTION_STATUS_INT == 1:
+            #solution_status = 'optimal'
+            #obj_func_value = round(m.getOptimalValue(), sigfig)
+        #else:
+            #solution_status = 'infeasible'
+            #obj_func_value = ''
 
 
-    # do FVA
-    optPercentage = 100.0
+        # do FVA
+        optPercentage = 100.0
 
-    import multiprocessing
+        import multiprocessing
 
-    multiprocessing.cpu_count
+        multiprocessing.cpu_count
 
-    if len(m.getReactionIds()) <= 1000:
-        fvals, fids = cbmpy.doFVA(m, optPercentage=100.0)
-    elif len(m.getReactionIds()) <= 3000:
-        fvals, fids = cbmpy.CBMultiCore.runMultiCoreFVA(m, procs=6, override_bin=override_bin, optPercentage=100.0)
-    else:
-        fvals, fids = cbmpy.CBMultiCore.runMultiCoreFVA(m, procs=6, override_bin=override_bin, optPercentage=100.0)
-
-    ridmap = m.getReactionIds()
-    ridmap.sort()
-
-    # set the "optimal" property where "optimal" is defined as, for each FVA evaluation,
-    # at least one of the two numerical optimizations succeeded.
-    for r in range(len(fids)):
-        r = fids.index(ridmap[r])
-        if fvals[r][5] == 1 or fvals[r][6] == 1:
-            solution_status = 'optimal'
+        if len(m.getReactionIds()) <= 1000:
+            fvals, fids = cbmpy.doFVA(m, optPercentage=100.0)
+        elif len(m.getReactionIds()) <= 3000:
+            fvals, fids = cbmpy.CBMultiCore.runMultiCoreFVA(m, procs=6, override_bin=override_bin, optPercentage=100.0)
         else:
-            solution_status = 'infeasible'
+            fvals, fids = cbmpy.CBMultiCore.runMultiCoreFVA(m, procs=6, override_bin=override_bin, optPercentage=100.0)
 
-        # lets kill some nans
-        lval = fvals[r][2]
-        uval = fvals[r][3]
-        if not math.isnan(lval):
-            round(lval, sigfig)
-        else:
-            lval = ' '
-        if not math.isnan(uval):
-            round(uval, sigfig)
-        else:
-            uval = ' '
+        ridmap = m.getReactionIds()
+        ridmap.sort()
 
-        output.append(
-            [
-                #mdata['software.name'],
-                mod_name,
-                m.getActiveObjective().getId(),
-                fids[r],
-                round(fvals[r][0], sigfig),
-                solution_status,
-                lval,
-                uval,
-                optPercentage/100.0
-            ]
-        )
+        # set the "optimal" property where "optimal" is defined as, for each FVA evaluation,
+        # at least one of the two numerical optimizations succeeded.
+        for r in range(len(fids)):
+            r = fids.index(ridmap[r])
+            if fvals[r][5] == 1 or fvals[r][6] == 1:
+                solution_status = 'optimal'
+            else:
+                solution_status = 'infeasible'
+
+            # lets kill some nans
+            lval = fvals[r][2]
+            uval = fvals[r][3]
+            if not math.isnan(lval):
+                round(lval, sigfig)
+            else:
+                lval = ' '
+            if not math.isnan(uval):
+                round(uval, sigfig)
+            else:
+                uval = ' '
+
+            output.append(
+                [
+                    #mdata['software.name'],
+                    mod_name,
+                    m.getActiveObjective().getId(),
+                    fids[r],
+                    round(fvals[r][0], sigfig),
+                    solution_status,
+                    lval,
+                    uval,
+                    optPercentage/100.0
+                ]
+            )
+    m.setActiveObjective(active_objective)
 
     with open(os.path.join(result_path, report_name), 'w') as F:
         writeTSV(F, output)
@@ -231,29 +242,34 @@ def testGeneDeletion(m, result_path, tool_id, sigfig=6, metadata=None):
     if not os.path.exists(result_path):
         os.makedirs(result_path)
 
-    res = cbmpy.CBCPLEX.cplx_singleGeneScan(
-        m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig, altout=False
-    )
-
-    gene_dict = {}
-    for r_ in res:
-        if r_[0] != 'wt':
-            #gene_dict[m.getGene(r_[0]).getLabel()] = r_[1]
-            gene_dict[m.getGene(r_[0]).getId()] = r_[1]
-    gidx = list(gene_dict.keys())
-    gidx.sort()
-    for g_ in gidx:
-        if not math.isnan(gene_dict[g_]):
-            solution_status = 'optimal'
-            value = round(gene_dict[g_], sigfig)
-        else:
-            solution_status = 'infeasible'
-            value = ' '
-
-        output.append(
-            #[mdata['software.name'], mod_name, m.getActiveObjective().getId(), g_, solution_status, value]
-            [mod_name, m.getActiveObjective().getId(), g_, solution_status, value]
+    # FROG spec "Gene deletion report file": entries for each objective in the model
+    active_objective = m.getActiveObjective().getId()
+    for objective_id in [o.getId() for o in m.objectives]:
+        m.setActiveObjective(objective_id)
+        res = cbmpy.CBCPLEX.cplx_singleGeneScan(
+            m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig, altout=False
         )
+
+        gene_dict = {}
+        for r_ in res:
+            if r_[0] != 'wt':
+                #gene_dict[m.getGene(r_[0]).getLabel()] = r_[1]
+                gene_dict[m.getGene(r_[0]).getId()] = r_[1]
+        gidx = list(gene_dict.keys())
+        gidx.sort()
+        for g_ in gidx:
+            if not math.isnan(gene_dict[g_]):
+                solution_status = 'optimal'
+                value = round(gene_dict[g_], sigfig)
+            else:
+                solution_status = 'infeasible'
+                value = ' '
+
+            output.append(
+                #[mdata['software.name'], mod_name, m.getActiveObjective().getId(), g_, solution_status, value]
+                [mod_name, m.getActiveObjective().getId(), g_, solution_status, value]
+            )
+    m.setActiveObjective(active_objective)
 
     with open(os.path.join(result_path, report_name), 'w') as F:
         writeTSV(F, output)
@@ -274,26 +290,31 @@ def testReactionDeletion(m, result_path, tool_id, sigfig=6, metadata=None):
     if not os.path.exists(result_path):
         os.makedirs(result_path)
 
-    res = cbmpy.CBCPLEX.cplx_singleReactionDeletionScan(
-        m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig
-    )
-
-    rkeys = list(res.keys())
-    rkeys.sort()
-
-    for r in rkeys:
-        output.append(
-            [
-                #mdata['software.name'],
-                mod_name,
-                m.getActiveObjective().getId(),
-                r,
-                res[r]['status'],
-                res[r]['opt'],
-            ]
+    # FROG spec "Reaction deletion report file": entries for each objective in the model
+    active_objective = m.getActiveObjective().getId()
+    for objective_id in [o.getId() for o in m.objectives]:
+        m.setActiveObjective(objective_id)
+        res = cbmpy.CBCPLEX.cplx_singleReactionDeletionScan(
+            m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig
         )
-        if math.isnan(output[-1][-1]):
-            output[-1][-1] = ' '
+
+        rkeys = list(res.keys())
+        rkeys.sort()
+
+        for r in rkeys:
+            output.append(
+                [
+                    #mdata['software.name'],
+                    mod_name,
+                    m.getActiveObjective().getId(),
+                    r,
+                    res[r]['status'],
+                    res[r]['opt'],
+                ]
+            )
+            if math.isnan(output[-1][-1]):
+                output[-1][-1] = ' '
+    m.setActiveObjective(active_objective)
 
     with open(os.path.join(result_path, report_name), 'w') as F:
         writeTSV(F, output)
