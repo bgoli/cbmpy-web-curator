@@ -9,6 +9,24 @@ for _alias, _value in (('NaN', numpy.nan), ('Inf', numpy.inf), ('NINF', -numpy.i
     if not hasattr(numpy, _alias):
         setattr(numpy, _alias, _value)
 
+# Workaround for swiglpk 5.0.x (seen with 5.0.12/5.0.13): as_intArray/as_doubleArray return
+# invalid arrays, so CBGLPK.glpk_constructLPfromFBA aborts the process ("glp_set_mat_row: ...
+# column index out of range"). Rebuild them from the swiglpk array classes (GLPK arrays are 1-based).
+# Remove once fixed in swiglpk (or once CBMPy no longer uses these helpers).
+if cbmpy.__CBCONFIG__['SOLVER_ACTIVE'] == 'GLPK':
+    import swiglpk
+
+    def _swiglpk_array(array_class, cast):
+        def as_array(values):
+            arr = array_class(len(values) + 1)
+            for i_, v_ in enumerate(values):
+                arr[i_ + 1] = cast(v_)
+            return arr
+        return as_array
+
+    swiglpk.as_intArray = _swiglpk_array(swiglpk.intArray, int)
+    swiglpk.as_doubleArray = _swiglpk_array(swiglpk.doubleArray, float)
+
 __VERSION__ = 6.0
 
 
