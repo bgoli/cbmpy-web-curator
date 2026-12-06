@@ -1,5 +1,31 @@
 import os, time, json, hashlib, zipfile, math
+import numpy
 import cbmpy
+
+# Workaround for CBMPy <= 0.8.8 with NumPy >= 2.0: CBMPy uses numpy.NaN/Inf/NINF (removed in
+# NumPy 2.0), e.g. in CBCPLEX/CBGLPK when a problem is infeasible, so every infeasible solve
+# raised AttributeError. Remove once fixed in CBMPy.
+for _alias, _value in (('NaN', numpy.nan), ('Inf', numpy.inf), ('NINF', -numpy.inf)):
+    if not hasattr(numpy, _alias):
+        setattr(numpy, _alias, _value)
+
+# Workaround for swiglpk 5.0.x (seen with 5.0.12/5.0.13): as_intArray/as_doubleArray return
+# invalid arrays, so CBGLPK.glpk_constructLPfromFBA aborts the process ("glp_set_mat_row: ...
+# column index out of range"). Rebuild them from the swiglpk array classes (GLPK arrays are 1-based).
+# Remove once fixed in swiglpk (or once CBMPy no longer uses these helpers).
+if cbmpy.__CBCONFIG__['SOLVER_ACTIVE'] == 'GLPK':
+    import swiglpk
+
+    def _swiglpk_array(array_class, cast):
+        def as_array(values):
+            arr = array_class(len(values) + 1)
+            for i_, v_ in enumerate(values):
+                arr[i_ + 1] = cast(v_)
+            return arr
+        return as_array
+
+    swiglpk.as_intArray = _swiglpk_array(swiglpk.intArray, int)
+    swiglpk.as_doubleArray = _swiglpk_array(swiglpk.doubleArray, float)
 
 __VERSION__ = 6.0
 
@@ -85,17 +111,22 @@ def testObjective(m, result_path, tool_id, sigfig=6, metadata=None):
     if not os.path.exists(result_path):
         os.makedirs(result_path)
 
-    cbmpy.doFBA(m)
+    # FROG spec "Objective value report file": one entry for each objective in the model
+    active_objective = m.getActiveObjective().getId()
+    for objective_id in [o.getId() for o in m.objectives]:
+        m.setActiveObjective(objective_id)
+        cbmpy.doFBA(m)
 
-    if m.SOLUTION_STATUS_INT == 1:
-        solution_status = 'optimal'
-        value = round(m.getOptimalValue(), sigfig)
-    else:
-        solution_status = 'infeasible'
-        value = ''
+        if m.SOLUTION_STATUS_INT == 1:
+            solution_status = 'optimal'
+            value = round(m.getOptimalValue(), sigfig)
+        else:
+            solution_status = 'infeasible'
+            value = ''
 
-    #output.append([mdata['software.name'], mod_name, m.getActiveObjective().getId(), solution_status, value])
-    output.append([mod_name, m.getActiveObjective().getId(), solution_status, value])
+        #output.append([mdata['software.name'], mod_name, m.getActiveObjective().getId(), solution_status, value])
+        output.append([mod_name, m.getActiveObjective().getId(), solution_status, value])
+    m.setActiveObjective(active_objective)
 
     with open(os.path.join(result_path, report_name), 'w') as F:
         writeTSV(F, output)
@@ -119,69 +150,81 @@ def testFVA(m, result_path, tool_id, sigfig=6, metadata=None, override_bin=cbmpy
     if not os.path.exists(result_path):
         os.makedirs(result_path)
 
-    # get the current obj value for output
-    cbmpy.doFBA(m)
+    # FROG spec "Flux variability report file": entries for each objective in the model
+    active_objective = m.getActiveObjective().getId()
+    for objective_id in [o.getId() for o in m.objectives]:
+        m.setActiveObjective(objective_id)
 
-    #obj_func_value = ''
-    #if m.SOLUTION_STATUS_INT == 1:
-        #solution_status = 'optimal'
-        #obj_func_value = round(m.getOptimalValue(), sigfig)
-    #else:
-        #solution_status = 'infeasible'
+        # get the current obj value for output
+        cbmpy.doFBA(m)
+
+        # FROG spec "Flux variability report file": no entries for an objective whose FBA is infeasible
+        if m.SOLUTION_STATUS_INT != 1:
+            continue
+
         #obj_func_value = ''
+        #if m.SOLUTION_STATUS_INT == 1:
+            #solution_status = 'optimal'
+            #obj_func_value = round(m.getOptimalValue(), sigfig)
+        #else:
+            #solution_status = 'infeasible'
+            #obj_func_value = ''
 
 
-    # do FVA
-    optPercentage = 100.0
+        # do FVA
+        optPercentage = 100.0
 
-    import multiprocessing
+        import multiprocessing
 
-    multiprocessing.cpu_count
+        multiprocessing.cpu_count
 
-    if len(m.getReactionIds()) <= 1000:
-        fvals, fids = cbmpy.doFVA(m, optPercentage=100.0)
-    elif len(m.getReactionIds()) <= 3000:
-        fvals, fids = cbmpy.CBMultiCore.runMultiCoreFVA(m, procs=6, override_bin=override_bin, optPercentage=100.0)
-    else:
-        fvals, fids = cbmpy.CBMultiCore.runMultiCoreFVA(m, procs=6, override_bin=override_bin, optPercentage=100.0)
-
-    ridmap = m.getReactionIds()
-    ridmap.sort()
-
-    # set the "optimal" property where "optimal" is defined as, for each FVA evaluation,
-    # at least one of the two numerical optimizations succeeded.
-    for r in range(len(fids)):
-        r = fids.index(ridmap[r])
-        if fvals[r][5] == 1 or fvals[r][6] == 1:
-            solution_status = 'optimal'
+        if cbmpy.__CBCONFIG__['SOLVER_ACTIVE'] == 'GLPK':
+            fvals, fids = glpk_FVA(m, optPercentage=100.0)
+        elif len(m.getReactionIds()) <= 1000:
+            fvals, fids = cbmpy.doFVA(m, optPercentage=100.0)
+        elif len(m.getReactionIds()) <= 3000:
+            fvals, fids = cbmpy.CBMultiCore.runMultiCoreFVA(m, procs=6, override_bin=override_bin, optPercentage=100.0)
         else:
-            solution_status = 'infeasible'
+            fvals, fids = cbmpy.CBMultiCore.runMultiCoreFVA(m, procs=6, override_bin=override_bin, optPercentage=100.0)
 
-        # lets kill some nans
-        lval = fvals[r][2]
-        uval = fvals[r][3]
-        if not math.isnan(lval):
-            round(lval, sigfig)
-        else:
-            lval = ' '
-        if not math.isnan(uval):
-            round(uval, sigfig)
-        else:
-            uval = ' '
+        ridmap = m.getReactionIds()
+        ridmap.sort()
 
-        output.append(
-            [
-                #mdata['software.name'],
-                mod_name,
-                m.getActiveObjective().getId(),
-                fids[r],
-                round(fvals[r][0], sigfig),
-                solution_status,
-                lval,
-                uval,
-                optPercentage/100.0
-            ]
-        )
+        # set the "optimal" property where "optimal" is defined as, for each FVA evaluation,
+        # at least one of the two numerical optimizations succeeded.
+        for r in range(len(fids)):
+            r = fids.index(ridmap[r])
+            if fvals[r][5] == 1 or fvals[r][6] == 1:
+                solution_status = 'optimal'
+            else:
+                solution_status = 'infeasible'
+
+            # lets kill some nans
+            lval = fvals[r][2]
+            uval = fvals[r][3]
+            if not math.isnan(lval):
+                round(lval, sigfig)
+            else:
+                lval = ''
+            if not math.isnan(uval):
+                round(uval, sigfig)
+            else:
+                uval = ''
+
+            output.append(
+                [
+                    #mdata['software.name'],
+                    mod_name,
+                    m.getActiveObjective().getId(),
+                    fids[r],
+                    round(fvals[r][0], sigfig),
+                    solution_status,
+                    lval,
+                    uval,
+                    optPercentage/100.0
+                ]
+            )
+    m.setActiveObjective(active_objective)
 
     with open(os.path.join(result_path, report_name), 'w') as F:
         writeTSV(F, output)
@@ -205,29 +248,37 @@ def testGeneDeletion(m, result_path, tool_id, sigfig=6, metadata=None):
     if not os.path.exists(result_path):
         os.makedirs(result_path)
 
-    res = cbmpy.CBCPLEX.cplx_singleGeneScan(
-        m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig, altout=False
-    )
-
-    gene_dict = {}
-    for r_ in res:
-        if r_[0] != 'wt':
-            #gene_dict[m.getGene(r_[0]).getLabel()] = r_[1]
-            gene_dict[m.getGene(r_[0]).getId()] = r_[1]
-    gidx = list(gene_dict.keys())
-    gidx.sort()
-    for g_ in gidx:
-        if not math.isnan(gene_dict[g_]):
-            solution_status = 'optimal'
-            value = round(gene_dict[g_], sigfig)
+    # FROG spec "Gene deletion report file": entries for each objective in the model
+    active_objective = m.getActiveObjective().getId()
+    for objective_id in [o.getId() for o in m.objectives]:
+        m.setActiveObjective(objective_id)
+        if cbmpy.__CBCONFIG__['SOLVER_ACTIVE'] == 'GLPK':
+            res = glpk_singleGeneScan(m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig)
         else:
-            solution_status = 'infeasible'
-            value = ' '
+            res = cbmpy.CBCPLEX.cplx_singleGeneScan(
+                m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig, altout=False
+            )
 
-        output.append(
-            #[mdata['software.name'], mod_name, m.getActiveObjective().getId(), g_, solution_status, value]
-            [mod_name, m.getActiveObjective().getId(), g_, solution_status, value]
-        )
+        gene_dict = {}
+        for r_ in res:
+            if r_[0] != 'wt':
+                #gene_dict[m.getGene(r_[0]).getLabel()] = r_[1]
+                gene_dict[m.getGene(r_[0]).getId()] = r_[1]
+        gidx = list(gene_dict.keys())
+        gidx.sort()
+        for g_ in gidx:
+            if not math.isnan(gene_dict[g_]):
+                solution_status = 'optimal'
+                value = round(gene_dict[g_], sigfig)
+            else:
+                solution_status = 'infeasible'
+                value = ''
+
+            output.append(
+                #[mdata['software.name'], mod_name, m.getActiveObjective().getId(), g_, solution_status, value]
+                [mod_name, m.getActiveObjective().getId(), g_, solution_status, value]
+            )
+    m.setActiveObjective(active_objective)
 
     with open(os.path.join(result_path, report_name), 'w') as F:
         writeTSV(F, output)
@@ -248,26 +299,34 @@ def testReactionDeletion(m, result_path, tool_id, sigfig=6, metadata=None):
     if not os.path.exists(result_path):
         os.makedirs(result_path)
 
-    res = cbmpy.CBCPLEX.cplx_singleReactionDeletionScan(
-        m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig
-    )
+    # FROG spec "Reaction deletion report file": entries for each objective in the model
+    active_objective = m.getActiveObjective().getId()
+    for objective_id in [o.getId() for o in m.objectives]:
+        m.setActiveObjective(objective_id)
+        if cbmpy.__CBCONFIG__['SOLVER_ACTIVE'] == 'GLPK':
+            res = glpk_singleReactionDeletionScan(m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig)
+        else:
+            res = cbmpy.CBCPLEX.cplx_singleReactionDeletionScan(
+                m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig
+            )
 
-    rkeys = list(res.keys())
-    rkeys.sort()
+        rkeys = list(res.keys())
+        rkeys.sort()
 
-    for r in rkeys:
-        output.append(
-            [
-                #mdata['software.name'],
-                mod_name,
-                m.getActiveObjective().getId(),
-                r,
-                res[r]['status'],
-                res[r]['opt'],
-            ]
-        )
-        if math.isnan(output[-1][-1]):
-            output[-1][-1] = ' '
+        for r in rkeys:
+            output.append(
+                [
+                    #mdata['software.name'],
+                    mod_name,
+                    m.getActiveObjective().getId(),
+                    r,
+                    res[r]['status'],
+                    res[r]['opt'],
+                ]
+            )
+            if math.isnan(output[-1][-1]):
+                output[-1][-1] = ''
+    m.setActiveObjective(active_objective)
 
     with open(os.path.join(result_path, report_name), 'w') as F:
         writeTSV(F, output)
@@ -313,6 +372,147 @@ def testReactionDeletionLegacy(m, result_path, tool_id, sigfig=6, metadata=None)
     return output
 
 
+def _glpk_saveBasis(lp):
+    """
+    Save the current basis of a GLPK LP and return a function that restores it (rows added
+    later are made basic).
+
+    """
+    ncols, nrows = swiglpk.glp_get_num_cols(lp), swiglpk.glp_get_num_rows(lp)
+    col_stat = [swiglpk.glp_get_col_stat(lp, j) for j in range(1, ncols + 1)]
+    row_stat = [swiglpk.glp_get_row_stat(lp, i) for i in range(1, nrows + 1)]
+
+    def restore():
+        for j in range(1, ncols + 1):
+            swiglpk.glp_set_col_stat(lp, j, col_stat[j - 1])
+        for i in range(1, swiglpk.glp_get_num_rows(lp) + 1):
+            swiglpk.glp_set_row_stat(lp, i, row_stat[i - 1] if i <= nrows else swiglpk.GLP_BS)
+    return restore
+
+
+def _glpk_solve(lp, restore_basis=None):
+    """
+    Solve a GLPK LP with the primal simplex (messages off), optionally starting from a saved basis.
+    Returns True if an optimal solution was found.
+
+    """
+    if restore_basis is not None:
+        restore_basis()
+    parm = swiglpk.glp_smcp()
+    swiglpk.glp_init_smcp(parm)
+    parm.msg_lev = swiglpk.GLP_MSG_OFF
+    return swiglpk.glp_simplex(lp, parm) == 0 and swiglpk.glp_get_status(lp) == swiglpk.GLP_OPT
+
+
+def glpk_FVA(m, optPercentage=100.0):
+    """
+    Flux variability analysis of the active objective with GLPK, returns (fvals, fids) in the
+    cbmpy.doFVA format (columns 0 flux, 2 min, 3 max, 5 min status, 6 max status; status 1 = optimal,
+    3 = not optimal with a NaN value).
+
+    CBMPy 0.8.8 CBGLPK.glpk_FluxVariabilityAnalysis still uses the PyGLPK API (cpx.cols, c.rows.add)
+    and fails with swiglpk. Every subproblem starts from the optimal FBA basis: chaining warm starts
+    from one subproblem to the next made GLPK report spurious infeasible subproblems on genome-scale
+    models (e.g. iNJ661), so results depended on the reaction order.
+
+    """
+    lp = cbmpy.CBGLPK.glpk_constructLPfromFBA(m)
+    _glpk_solve(lp)
+    fba_opt = swiglpk.glp_get_obj_val(lp)
+    restore_basis = _glpk_saveBasis(lp)
+    ncols = swiglpk.glp_get_num_cols(lp)
+    flux = [swiglpk.glp_get_col_prim(lp, j) for j in range(1, ncols + 1)]
+    obj_cols = [j for j in range(1, ncols + 1) if swiglpk.glp_get_obj_coef(lp, j) != 0.0]
+    obj_coef = [swiglpk.glp_get_obj_coef(lp, j) for j in obj_cols]
+
+    # objective as a constraint: c.x >= opt*fraction (maximisation) or c.x <= opt*fraction (minimisation)
+    row = swiglpk.glp_add_rows(lp, 1)
+    swiglpk.glp_set_mat_row(lp, row, len(obj_cols), swiglpk.as_intArray(obj_cols), swiglpk.as_doubleArray(obj_coef))
+    rhs = fba_opt * optPercentage / 100.0
+    if swiglpk.glp_get_obj_dir(lp) == swiglpk.GLP_MAX:
+        swiglpk.glp_set_row_bnds(lp, row, swiglpk.GLP_LO, rhs, 0.0)
+    else:
+        swiglpk.glp_set_row_bnds(lp, row, swiglpk.GLP_UP, 0.0, rhs)
+    for j in obj_cols:
+        swiglpk.glp_set_obj_coef(lp, j, 0.0)
+
+    fvals = []
+    fids = []
+    for j in range(1, ncols + 1):
+        swiglpk.glp_set_obj_coef(lp, j, 1.0)
+        res = []
+        for direction in (swiglpk.GLP_MIN, swiglpk.GLP_MAX):
+            swiglpk.glp_set_obj_dir(lp, direction)
+            if _glpk_solve(lp, restore_basis):
+                res.append((swiglpk.glp_get_obj_val(lp), 1))
+            else:
+                res.append((float('nan'), 3))
+        swiglpk.glp_set_obj_coef(lp, j, 0.0)
+        fids.append(swiglpk.glp_get_col_name(lp, j))
+        fvals.append([flux[j - 1], 0.0, res[0][0], res[1][0], abs(res[1][0] - res[0][0]), res[0][1], res[1][1]])
+    swiglpk.glp_delete_prob(lp)
+    return fvals, fids
+
+
+def _glpk_deletionScan(m, deletions, r_off_low, r_off_upp, optrnd):
+    """
+    Optimise the active objective with GLPK once per entry of *deletions* (a list of lists of
+    reaction ids whose bounds are set to r_off_low/r_off_upp). The LP is built once and every
+    subproblem starts from the wild-type basis (see glpk_FVA). Returns the rounded optima, NaN if
+    a subproblem is not optimal.
+
+    """
+    lp = cbmpy.CBGLPK.glpk_constructLPfromFBA(m)
+    _glpk_solve(lp)
+    restore_basis = _glpk_saveBasis(lp)
+    col = {swiglpk.glp_get_col_name(lp, j): j for j in range(1, swiglpk.glp_get_num_cols(lp) + 1)}
+    off_type = swiglpk.GLP_FX if r_off_low == r_off_upp else swiglpk.GLP_DB
+    results = []
+    for rids in deletions:
+        saved = [(col[r_], swiglpk.glp_get_col_type(lp, col[r_]), swiglpk.glp_get_col_lb(lp, col[r_]),
+                  swiglpk.glp_get_col_ub(lp, col[r_])) for r_ in rids]
+        for r_ in rids:
+            swiglpk.glp_set_col_bnds(lp, col[r_], off_type, r_off_low, r_off_upp)
+        if _glpk_solve(lp, restore_basis):
+            results.append(round(swiglpk.glp_get_obj_val(lp), optrnd))
+        else:
+            results.append(float('nan'))
+        for j, col_type, lb, ub in saved:
+            swiglpk.glp_set_col_bnds(lp, j, col_type, lb, ub)
+    swiglpk.glp_delete_prob(lp)
+    return results
+
+
+def glpk_singleGeneScan(m, r_off_low=0.0, r_off_upp=0.0, optrnd=8):
+    """
+    Single gene deletion scan with GLPK (CBMPy 0.8.8 only has CBCPLEX.cplx_singleGeneScan). Same
+    algorithm, using the model's single gene effect map, and the same result format without the
+    label: a list of (gene, optimum) pairs.
+
+    """
+    if m.__single_gene_effect_map__ is None:
+        m.createSingleGeneEffectMap()
+    Jmap = m.__single_gene_effect_map__['keyJ']
+    Emap = [e_ for e_ in m.__single_gene_effect_map__ if e_ != 'keyJ']
+    deletions = [[Jmap[r_] for r_ in range(len(e_)) if not e_[r_]] for e_ in Emap]
+    opts = _glpk_deletionScan(m, deletions, r_off_low, r_off_upp, optrnd)
+    return [(g_, opt) for e_, opt in zip(Emap, opts) for g_ in m.__single_gene_effect_map__[e_]]
+
+
+def glpk_singleReactionDeletionScan(m, r_off_low=0.0, r_off_upp=0.0, optrnd=8):
+    """
+    Single reaction deletion scan with GLPK, same result format as
+    CBCPLEX.cplx_singleReactionDeletionScan: {reaction_id: {'opt', 'status', 'rid'}}.
+
+    """
+    rids = m.getReactionIds()
+    opts = _glpk_deletionScan(m, [[r_] for r_ in rids], r_off_low, r_off_upp, optrnd)
+    return {
+        r_: {'opt': opt, 'status': 'infeasible' if math.isnan(opt) else 'optimal', 'rid': r_}
+        for r_, opt in zip(rids, opts)
+    }
+
+
 def writeTSV(f, data):
     for r_ in data:
         for c_ in range(len(r_)):
@@ -353,8 +553,8 @@ def generateCombineArchiveManifest(in_dir, out_dir, model_file):
     return man_out
 
 def generateCOMBINEarchiveMetadata(tool_name, creator):
-    return """
-<?xml version="1.0" encoding="UTF-8"?>
+    # the XML declaration must be the very first characters of the document
+    return """<?xml version="1.0" encoding="UTF-8"?>
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
     xmlns:dcterms="http://purl.org/dc/terms/"
     xmlns:vCard="http://www.w3.org/2006/vcard/ns#"

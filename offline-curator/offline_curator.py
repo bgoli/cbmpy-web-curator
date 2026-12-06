@@ -20,16 +20,24 @@ frog_date = time.strftime('%Y-%m-%d')
 
 
 def write_config(fpath, filename, frog_curator, frog_date, model_md5, model_sha256):
+    # FROG spec "Metadata file": software->solver->version is required for every solver
+    solver_version = "unknown"
     if cbmpy.CBConfig.__CBCONFIG__['SOLVER_ACTIVE'] == 'CPLEX':
         try:
             solver_version = str(cbmpy.CBCPLEX.cplex.__version__)
+        except:
+            solver_version = "unknown"
+    elif cbmpy.CBConfig.__CBCONFIG__['SOLVER_ACTIVE'] == 'GLPK':
+        try:
+            import swiglpk
+            solver_version = str(swiglpk.glp_version())
         except:
             solver_version = "unknown"
 
     config = {
         "frog_date": frog_date,
         "frog_version": "0.1.2",
-        "frog_curators": [frog_curator],
+        "frog_id": frog_curator,  # FROG metadata schema has no frog_curators (additionalProperties: false)
         "software": {
             "frog": {
                 "name": "cbmpyweb offline-curator",
@@ -89,8 +97,8 @@ for m_ in model_files:
 
 
 
-    if not os.path.exists(os.path.join(RESULT_DIR, 'metadata.json')):
-        write_config(RESULT_DIR, m_, frog_curator, frog_date, model_md5, model_sha256)
+    # always (re)write: FROG spec "Metadata file", model_md5 must describe the model analysed now
+    write_config(RESULT_DIR, m_, frog_curator, frog_date, model_md5, model_sha256)
 
     shutil.copyfile(os.path.join(MODEL_DIR, m_), os.path.join(RESULT_DIR, m_))
 
