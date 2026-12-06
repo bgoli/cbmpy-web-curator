@@ -97,8 +97,8 @@ for m_ in model_files:
 
 
 
-    if not os.path.exists(os.path.join(RESULT_DIR, 'metadata.json')):
-        write_config(RESULT_DIR, m_, frog_curator, frog_date, model_md5, model_sha256)
+    # always (re)write: FROG spec "Metadata file", model_md5 must describe the model analysed now
+    write_config(RESULT_DIR, m_, frog_curator, frog_date, model_md5, model_sha256)
 
     shutil.copyfile(os.path.join(MODEL_DIR, m_), os.path.join(RESULT_DIR, m_))
 
