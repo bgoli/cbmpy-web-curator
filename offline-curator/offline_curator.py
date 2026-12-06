@@ -20,9 +20,17 @@ frog_date = time.strftime('%Y-%m-%d')
 
 
 def write_config(fpath, filename, frog_curator, frog_date, model_md5, model_sha256):
+    # FROG spec "Metadata file": software->solver->version is required for every solver
+    solver_version = "unknown"
     if cbmpy.CBConfig.__CBCONFIG__['SOLVER_ACTIVE'] == 'CPLEX':
         try:
             solver_version = str(cbmpy.CBCPLEX.cplex.__version__)
+        except:
+            solver_version = "unknown"
+    elif cbmpy.CBConfig.__CBCONFIG__['SOLVER_ACTIVE'] == 'GLPK':
+        try:
+            import swiglpk
+            solver_version = str(swiglpk.glp_version())
         except:
             solver_version = "unknown"
 
