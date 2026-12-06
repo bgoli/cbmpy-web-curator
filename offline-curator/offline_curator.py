@@ -37,7 +37,7 @@ def write_config(fpath, filename, frog_curator, frog_date, model_md5, model_sha2
     config = {
         "frog_date": frog_date,
         "frog_version": "0.1.2",
-        "frog_curators": [frog_curator],
+        "frog_id": frog_curator,  # FROG metadata schema has no frog_curators (additionalProperties: false)
         "software": {
             "frog": {
                 "name": "cbmpyweb offline-curator",
