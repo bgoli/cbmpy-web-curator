@@ -252,9 +252,12 @@ def testGeneDeletion(m, result_path, tool_id, sigfig=6, metadata=None):
     active_objective = m.getActiveObjective().getId()
     for objective_id in [o.getId() for o in m.objectives]:
         m.setActiveObjective(objective_id)
-        res = cbmpy.CBCPLEX.cplx_singleGeneScan(
-            m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig, altout=False
-        )
+        if cbmpy.__CBCONFIG__['SOLVER_ACTIVE'] == 'GLPK':
+            res = glpk_singleGeneScan(m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig)
+        else:
+            res = cbmpy.CBCPLEX.cplx_singleGeneScan(
+                m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig, altout=False
+            )
 
         gene_dict = {}
         for r_ in res:
@@ -300,9 +303,12 @@ def testReactionDeletion(m, result_path, tool_id, sigfig=6, metadata=None):
     active_objective = m.getActiveObjective().getId()
     for objective_id in [o.getId() for o in m.objectives]:
         m.setActiveObjective(objective_id)
-        res = cbmpy.CBCPLEX.cplx_singleReactionDeletionScan(
-            m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig
-        )
+        if cbmpy.__CBCONFIG__['SOLVER_ACTIVE'] == 'GLPK':
+            res = glpk_singleReactionDeletionScan(m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig)
+        else:
+            res = cbmpy.CBCPLEX.cplx_singleReactionDeletionScan(
+                m, r_off_low=0.0, r_off_upp=0.0, optrnd=sigfig
+            )
 
         rkeys = list(res.keys())
         rkeys.sort()
@@ -446,6 +452,65 @@ def glpk_FVA(m, optPercentage=100.0):
         fvals.append([flux[j - 1], 0.0, res[0][0], res[1][0], abs(res[1][0] - res[0][0]), res[0][1], res[1][1]])
     swiglpk.glp_delete_prob(lp)
     return fvals, fids
+
+
+def _glpk_deletionScan(m, deletions, r_off_low, r_off_upp, optrnd):
+    """
+    Optimise the active objective with GLPK once per entry of *deletions* (a list of lists of
+    reaction ids whose bounds are set to r_off_low/r_off_upp). The LP is built once and every
+    subproblem starts from the wild-type basis (see glpk_FVA). Returns the rounded optima, NaN if
+    a subproblem is not optimal.
+
+    """
+    lp = cbmpy.CBGLPK.glpk_constructLPfromFBA(m)
+    _glpk_solve(lp)
+    restore_basis = _glpk_saveBasis(lp)
+    col = {swiglpk.glp_get_col_name(lp, j): j for j in range(1, swiglpk.glp_get_num_cols(lp) + 1)}
+    off_type = swiglpk.GLP_FX if r_off_low == r_off_upp else swiglpk.GLP_DB
+    results = []
+    for rids in deletions:
+        saved = [(col[r_], swiglpk.glp_get_col_type(lp, col[r_]), swiglpk.glp_get_col_lb(lp, col[r_]),
+                  swiglpk.glp_get_col_ub(lp, col[r_])) for r_ in rids]
+        for r_ in rids:
+            swiglpk.glp_set_col_bnds(lp, col[r_], off_type, r_off_low, r_off_upp)
+        if _glpk_solve(lp, restore_basis):
+            results.append(round(swiglpk.glp_get_obj_val(lp), optrnd))
+        else:
+            results.append(float('nan'))
+        for j, col_type, lb, ub in saved:
+            swiglpk.glp_set_col_bnds(lp, j, col_type, lb, ub)
+    swiglpk.glp_delete_prob(lp)
+    return results
+
+
+def glpk_singleGeneScan(m, r_off_low=0.0, r_off_upp=0.0, optrnd=8):
+    """
+    Single gene deletion scan with GLPK (CBMPy 0.8.8 only has CBCPLEX.cplx_singleGeneScan). Same
+    algorithm, using the model's single gene effect map, and the same result format without the
+    label: a list of (gene, optimum) pairs.
+
+    """
+    if m.__single_gene_effect_map__ is None:
+        m.createSingleGeneEffectMap()
+    Jmap = m.__single_gene_effect_map__['keyJ']
+    Emap = [e_ for e_ in m.__single_gene_effect_map__ if e_ != 'keyJ']
+    deletions = [[Jmap[r_] for r_ in range(len(e_)) if not e_[r_]] for e_ in Emap]
+    opts = _glpk_deletionScan(m, deletions, r_off_low, r_off_upp, optrnd)
+    return [(g_, opt) for e_, opt in zip(Emap, opts) for g_ in m.__single_gene_effect_map__[e_]]
+
+
+def glpk_singleReactionDeletionScan(m, r_off_low=0.0, r_off_upp=0.0, optrnd=8):
+    """
+    Single reaction deletion scan with GLPK, same result format as
+    CBCPLEX.cplx_singleReactionDeletionScan: {reaction_id: {'opt', 'status', 'rid'}}.
+
+    """
+    rids = m.getReactionIds()
+    opts = _glpk_deletionScan(m, [[r_] for r_ in rids], r_off_low, r_off_upp, optrnd)
+    return {
+        r_: {'opt': opt, 'status': 'infeasible' if math.isnan(opt) else 'optimal', 'rid': r_}
+        for r_, opt in zip(rids, opts)
+    }
 
 
 def writeTSV(f, data):
