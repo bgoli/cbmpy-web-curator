@@ -203,11 +203,11 @@ def testFVA(m, result_path, tool_id, sigfig=6, metadata=None, override_bin=cbmpy
             if not math.isnan(lval):
                 round(lval, sigfig)
             else:
-                lval = ' '
+                lval = ''
             if not math.isnan(uval):
                 round(uval, sigfig)
             else:
-                uval = ' '
+                uval = ''
 
             output.append(
                 [
@@ -267,7 +267,7 @@ def testGeneDeletion(m, result_path, tool_id, sigfig=6, metadata=None):
                 value = round(gene_dict[g_], sigfig)
             else:
                 solution_status = 'infeasible'
-                value = ' '
+                value = ''
 
             output.append(
                 #[mdata['software.name'], mod_name, m.getActiveObjective().getId(), g_, solution_status, value]
@@ -317,7 +317,7 @@ def testReactionDeletion(m, result_path, tool_id, sigfig=6, metadata=None):
                 ]
             )
             if math.isnan(output[-1][-1]):
-                output[-1][-1] = ' '
+                output[-1][-1] = ''
     m.setActiveObjective(active_objective)
 
     with open(os.path.join(result_path, report_name), 'w') as F:
