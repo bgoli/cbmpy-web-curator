@@ -158,6 +158,10 @@ def testFVA(m, result_path, tool_id, sigfig=6, metadata=None, override_bin=cbmpy
         # get the current obj value for output
         cbmpy.doFBA(m)
 
+        # FROG spec "Flux variability report file": no entries for an objective whose FBA is infeasible
+        if m.SOLUTION_STATUS_INT != 1:
+            continue
+
         #obj_func_value = ''
         #if m.SOLUTION_STATUS_INT == 1:
             #solution_status = 'optimal'
