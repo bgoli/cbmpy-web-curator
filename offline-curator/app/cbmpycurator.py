@@ -178,7 +178,9 @@ def testFVA(m, result_path, tool_id, sigfig=6, metadata=None, override_bin=cbmpy
 
         multiprocessing.cpu_count
 
-        if len(m.getReactionIds()) <= 1000:
+        if cbmpy.__CBCONFIG__['SOLVER_ACTIVE'] == 'GLPK':
+            fvals, fids = glpk_FVA(m, optPercentage=100.0)
+        elif len(m.getReactionIds()) <= 1000:
             fvals, fids = cbmpy.doFVA(m, optPercentage=100.0)
         elif len(m.getReactionIds()) <= 3000:
             fvals, fids = cbmpy.CBMultiCore.runMultiCoreFVA(m, procs=6, override_bin=override_bin, optPercentage=100.0)
@@ -362,6 +364,88 @@ def testReactionDeletionLegacy(m, result_path, tool_id, sigfig=6, metadata=None)
     with open(os.path.join(result_path, report_name), 'w') as F:
         writeTSV(F, output)
     return output
+
+
+def _glpk_saveBasis(lp):
+    """
+    Save the current basis of a GLPK LP and return a function that restores it (rows added
+    later are made basic).
+
+    """
+    ncols, nrows = swiglpk.glp_get_num_cols(lp), swiglpk.glp_get_num_rows(lp)
+    col_stat = [swiglpk.glp_get_col_stat(lp, j) for j in range(1, ncols + 1)]
+    row_stat = [swiglpk.glp_get_row_stat(lp, i) for i in range(1, nrows + 1)]
+
+    def restore():
+        for j in range(1, ncols + 1):
+            swiglpk.glp_set_col_stat(lp, j, col_stat[j - 1])
+        for i in range(1, swiglpk.glp_get_num_rows(lp) + 1):
+            swiglpk.glp_set_row_stat(lp, i, row_stat[i - 1] if i <= nrows else swiglpk.GLP_BS)
+    return restore
+
+
+def _glpk_solve(lp, restore_basis=None):
+    """
+    Solve a GLPK LP with the primal simplex (messages off), optionally starting from a saved basis.
+    Returns True if an optimal solution was found.
+
+    """
+    if restore_basis is not None:
+        restore_basis()
+    parm = swiglpk.glp_smcp()
+    swiglpk.glp_init_smcp(parm)
+    parm.msg_lev = swiglpk.GLP_MSG_OFF
+    return swiglpk.glp_simplex(lp, parm) == 0 and swiglpk.glp_get_status(lp) == swiglpk.GLP_OPT
+
+
+def glpk_FVA(m, optPercentage=100.0):
+    """
+    Flux variability analysis of the active objective with GLPK, returns (fvals, fids) in the
+    cbmpy.doFVA format (columns 0 flux, 2 min, 3 max, 5 min status, 6 max status; status 1 = optimal,
+    3 = not optimal with a NaN value).
+
+    CBMPy 0.8.8 CBGLPK.glpk_FluxVariabilityAnalysis still uses the PyGLPK API (cpx.cols, c.rows.add)
+    and fails with swiglpk. Every subproblem starts from the optimal FBA basis: chaining warm starts
+    from one subproblem to the next made GLPK report spurious infeasible subproblems on genome-scale
+    models (e.g. iNJ661), so results depended on the reaction order.
+
+    """
+    lp = cbmpy.CBGLPK.glpk_constructLPfromFBA(m)
+    _glpk_solve(lp)
+    fba_opt = swiglpk.glp_get_obj_val(lp)
+    restore_basis = _glpk_saveBasis(lp)
+    ncols = swiglpk.glp_get_num_cols(lp)
+    flux = [swiglpk.glp_get_col_prim(lp, j) for j in range(1, ncols + 1)]
+    obj_cols = [j for j in range(1, ncols + 1) if swiglpk.glp_get_obj_coef(lp, j) != 0.0]
+    obj_coef = [swiglpk.glp_get_obj_coef(lp, j) for j in obj_cols]
+
+    # objective as a constraint: c.x >= opt*fraction (maximisation) or c.x <= opt*fraction (minimisation)
+    row = swiglpk.glp_add_rows(lp, 1)
+    swiglpk.glp_set_mat_row(lp, row, len(obj_cols), swiglpk.as_intArray(obj_cols), swiglpk.as_doubleArray(obj_coef))
+    rhs = fba_opt * optPercentage / 100.0
+    if swiglpk.glp_get_obj_dir(lp) == swiglpk.GLP_MAX:
+        swiglpk.glp_set_row_bnds(lp, row, swiglpk.GLP_LO, rhs, 0.0)
+    else:
+        swiglpk.glp_set_row_bnds(lp, row, swiglpk.GLP_UP, 0.0, rhs)
+    for j in obj_cols:
+        swiglpk.glp_set_obj_coef(lp, j, 0.0)
+
+    fvals = []
+    fids = []
+    for j in range(1, ncols + 1):
+        swiglpk.glp_set_obj_coef(lp, j, 1.0)
+        res = []
+        for direction in (swiglpk.GLP_MIN, swiglpk.GLP_MAX):
+            swiglpk.glp_set_obj_dir(lp, direction)
+            if _glpk_solve(lp, restore_basis):
+                res.append((swiglpk.glp_get_obj_val(lp), 1))
+            else:
+                res.append((float('nan'), 3))
+        swiglpk.glp_set_obj_coef(lp, j, 0.0)
+        fids.append(swiglpk.glp_get_col_name(lp, j))
+        fvals.append([flux[j - 1], 0.0, res[0][0], res[1][0], abs(res[1][0] - res[0][0]), res[0][1], res[1][1]])
+    swiglpk.glp_delete_prob(lp)
+    return fvals, fids
 
 
 def writeTSV(f, data):
