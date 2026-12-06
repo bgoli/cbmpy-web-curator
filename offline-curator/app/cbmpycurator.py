@@ -553,8 +553,8 @@ def generateCombineArchiveManifest(in_dir, out_dir, model_file):
     return man_out
 
 def generateCOMBINEarchiveMetadata(tool_name, creator):
-    return """
-<?xml version="1.0" encoding="UTF-8"?>
+    # the XML declaration must be the very first characters of the document
+    return """<?xml version="1.0" encoding="UTF-8"?>
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
     xmlns:dcterms="http://purl.org/dc/terms/"
     xmlns:vCard="http://www.w3.org/2006/vcard/ns#"
